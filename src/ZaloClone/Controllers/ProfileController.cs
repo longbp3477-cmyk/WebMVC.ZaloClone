@@ -1,4 +1,9 @@
+#pragma warning disable IDE0060, IDE1006, IDE0290, IDE0305, IDE0028, IDE0031, IDE0057, CA1853, CA1854, CA1862
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -7,6 +12,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ZaloClone.Data;
 using ZaloClone.Infrastructure;
@@ -18,43 +24,52 @@ namespace ZaloClone.Controllers;
 
 /// <summary>
 /// Đặt tại: src/ZaloClone/Controllers/ProfileController.cs
-/// Phụ trách: Xem &amp; sửa thông tin cá nhân, Đổi mật khẩu, Cập nhật &amp; Kiểm tra lưu ảnh đại diện (Avatar).
-/// Tự động khởi tạo AccountService mà KHÔNG cần sửa Program.cs.
+/// Phụ trách: Xem &amp; sửa thông tin cá nhân, Ảnh đại diện (Avatar), Ảnh nền (Cover), Đổi mật khẩu (xoay SecurityStamp), Đặt biệt danh thân mật.
 /// </summary>
 [Authorize]
 public class ProfileController : Controller
 {
+    private readonly AppDbContext _db;
     private readonly IAccountService _accountService;
+    private readonly IWebHostEnvironment _env;
 
     public ProfileController(
         AppDbContext db,
         IPasswordHasher<User> passwordHasher,
         IFileStorageService fileStorageService,
         IWebHostEnvironment env,
-        ILogger<AccountService> logger,
+        ILogger<AccountService>? logger = null,
         IAccountService? accountService = null)
     {
-        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env, logger);
+        _db = db;
+        _env = env;
+        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env);
     }
 
     // 1. XEM TRANG CÁ NHÂN (GET: /Profile hoặc /Profile/Index)
     [HttpGet]
-    public async Task<IActionResult> Index()
+    public async Task<IActionResult> Index(Guid? id = null)
     {
-        var userId = User.GetUserId();
-        if (userId == Guid.Empty)
+        var currentUserId = User.GetUserId();
+        if (currentUserId == Guid.Empty)
         {
             return RedirectToAction("Login", "Account");
         }
 
-        var vm = await _accountService.GetProfileAsync(userId);
+        var targetUserId = id.HasValue && id.Value != Guid.Empty ? id.Value : currentUserId;
+        var vm = await _accountService.GetProfileAsync(targetUserId, currentUserId);
         if (vm == null)
         {
-            await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-            return RedirectToAction("Login", "Account");
+            if (targetUserId == currentUserId)
+            {
+                await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return RedirectToAction("Login", "Account");
+            }
+
+            return RedirectToAction(nameof(Index));
         }
 
-        return View(vm);
+        return View("~/Views/Profile/Index.cshtml", vm);
     }
 
     // 2. SỬA THÔNG TIN CÁ NHÂN (POST: /Profile/EditProfile)
@@ -63,11 +78,6 @@ public class ProfileController : Controller
     public async Task<IActionResult> EditProfile(ProfileViewModel model)
     {
         var userId = User.GetUserId();
-        if (userId == Guid.Empty)
-        {
-            return RedirectToAction("Login", "Account");
-        }
-
         var result = await _accountService.UpdateProfileAsync(userId, model);
         if (!result.Success || result.Data == null)
         {
@@ -75,36 +85,80 @@ public class ProfileController : Controller
             return RedirectToAction(nameof(Index));
         }
 
-        // Cập nhật lại Cookie Claims để tên hiển thị mới có hiệu lực ngay
         await _accountService.SignInUserAsync(HttpContext, result.Data, isPersistent: true);
         TempData["SuccessMessage"] = result.Message;
         return RedirectToAction(nameof(Index));
     }
 
-    // 3. CẬP NHẬT & KIỂM TRA LƯU ẢNH ĐẠI DIỆN AVATAR (POST: /Profile/UpdateAvatar)
+    // 3. CẬP NHẬT & XÓA ẢNH ĐẠI DIỆN AVATAR (POST: /Profile/UpdateAvatar & /Profile/DeleteAvatar)
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> UpdateAvatar(IFormFile? avatarFile)
     {
         var userId = User.GetUserId();
-        if (userId == Guid.Empty)
+        var result = await _accountService.UpdateAvatarAsync(userId, avatarFile);
+        if (!result.Success || result.Data == null)
         {
-            return RedirectToAction("Login", "Account");
+            TempData["ErrorMessage"] = result.Message;
+            return RedirectToAction(nameof(Index));
         }
 
-        var result = await _accountService.UpdateAvatarAsync(userId, avatarFile);
+        await _accountService.SignInUserAsync(HttpContext, result.Data, isPersistent: true);
+        TempData["SuccessMessage"] = result.Message;
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteAvatar()
+    {
+        var userId = User.GetUserId();
+        var result = await _accountService.DeleteAvatarAsync(userId);
+        if (result.Success && result.Data != null)
+        {
+            await _accountService.SignInUserAsync(HttpContext, result.Data, isPersistent: true);
+            TempData["SuccessMessage"] = result.Message;
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    // 4. CẬP NHẬT & XÓA ẢNH NỀN COVER (POST: /Profile/UpdateCover & /Profile/DeleteCover)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> UpdateCover(IFormFile? coverFile)
+    {
+        var userId = User.GetUserId();
+        var result = await _accountService.UpdateCoverAsync(userId, coverFile);
         if (!result.Success)
         {
             TempData["ErrorMessage"] = result.Message;
             return RedirectToAction(nameof(Index));
         }
 
-        await _accountService.SignInUserAsync(HttpContext, result.Data.User, isPersistent: true);
         TempData["SuccessMessage"] = result.Message;
         return RedirectToAction(nameof(Index));
     }
 
-    // 4. ĐỔI MẬT KHẨU (GET & POST: /Profile/ChangePassword)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteCover()
+    {
+        var userId = User.GetUserId();
+        var result = await _accountService.DeleteCoverAsync(userId);
+        if (result.Success)
+        {
+            TempData["SuccessMessage"] = result.Message;
+        }
+        else
+        {
+            TempData["ErrorMessage"] = result.Message;
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    // 5. ĐỔI MẬT KHẨU & XOAY SECURITYSTAMP (POST: /Profile/ChangePassword)
     [HttpGet]
     public IActionResult ChangePassword()
     {
@@ -113,49 +167,144 @@ public class ProfileController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ChangePassword(ChangePasswordViewModel model)
+    public async Task<IActionResult> ChangePassword(ChangePasswordViewModel model, bool fromProfile = false)
     {
         if (!ModelState.IsValid)
         {
-            return View(model);
+            var firstError = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m));
+            TempData["ErrorMessage"] = firstError ?? "Vui lòng kiểm tra lại thông tin mật khẩu.";
+            return fromProfile ? RedirectToAction(nameof(Index)) : View(model);
         }
 
         var userId = User.GetUserId();
         var result = await _accountService.ChangePasswordAsync(userId, model);
         if (!result.Success || result.Data == null)
         {
+            TempData["ErrorMessage"] = result.Message ?? "Đổi mật khẩu thất bại.";
+            if (fromProfile)
+            {
+                return RedirectToAction(nameof(Index));
+            }
+
             ModelState.AddModelError(nameof(model.CurrentPassword), result.Message ?? "Đổi mật khẩu thất bại.");
             return View(model);
         }
 
-        // Ký lại Cookie với SecurityStamp mới cho phiên hiện tại
         await _accountService.SignInUserAsync(HttpContext, result.Data, isPersistent: true);
         TempData["SuccessMessage"] = result.Message;
         return RedirectToAction(nameof(Index));
     }
 
-    // 5. ENDPOINT KIỂM TRA NHANH AVATAR & USERID (GET: /Profile/VerifyAvatarAndAuth)
-    [HttpGet]
-    public async Task<IActionResult> VerifyAvatarAndAuth()
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SendChangePasswordOtp()
     {
         var userId = User.GetUserId();
-        var profile = await _accountService.GetProfileAsync(userId);
-        if (profile == null)
+        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
+        if (user == null)
         {
-            return Json(ApiResponse<object>.Fail("Không tìm thấy người dùng."));
+            return Json(new { success = false, message = "Không tìm thấy tài khoản." });
         }
 
-        return Json(ApiResponse<object>.Ok(new
+        var result = await _accountService.GenerateForgotPasswordOtpAsync(user.Email);
+        return Json(new { success = result.Success, message = result.Message });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ResetPasswordByOtp(string otpCode, string newPassword, string confirmNewPassword)
+    {
+        var userId = User.GetUserId();
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
+        if (user == null)
         {
-            userId = profile.Id,
-            getUserIdExtensionResult = User.GetUserId(),
-            displayName = profile.DisplayName,
-            email = profile.Email,
-            phoneNumber = profile.PhoneNumber,
-            role = profile.Role,
-            avatarUrlInDb = profile.AvatarUrl,
-            avatarExistsOnDisk = profile.AvatarFileExistsOnDisk,
-            avatarFileSizeBytes = profile.AvatarFileSizeBytes
-        }, "Kiểm tra xác thực Cookie & lưu trữ Avatar thành công."));
+            TempData["ErrorMessage"] = "Không tìm thấy tài khoản.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 6)
+        {
+            TempData["ErrorMessage"] = "Mật khẩu mới tối thiểu 6 ký tự.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        if (newPassword != confirmNewPassword)
+        {
+            TempData["ErrorMessage"] = "Mật khẩu xác nhận không khớp.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var vm = new ResetPasswordViewModel
+        {
+            Email = user.Email,
+            OtpCode = (otpCode ?? string.Empty).Trim(),
+            NewPassword = newPassword,
+            ConfirmNewPassword = confirmNewPassword
+        };
+
+        var result = await _accountService.ResetPasswordWithOtpAsync(vm);
+        if (!result.Success)
+        {
+            TempData["ErrorMessage"] = result.Message ?? "Mã OTP không hợp lệ.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var updatedUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
+        if (updatedUser != null)
+        {
+            await _accountService.SignInUserAsync(HttpContext, updatedUser, isPersistent: true);
+        }
+
+        TempData["SuccessMessage"] = result.Message;
+        return RedirectToAction(nameof(Index));
+    }
+
+    // 6. ĐẶT BIỆT DANH THÂN MẬT CHO NGƯỜI KHÁC (POST: /Profile/SaveNickname)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public IActionResult SaveNickname(Guid targetUserId, string? nickname, Guid? returnConvId = null)
+    {
+        var currentUserId = User.GetUserId();
+        var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
+            ? Path.Combine(_env.ContentRootPath, "wwwroot")
+            : _env.WebRootPath;
+        var dir = Path.Combine(webRoot, "uploads", "profiles");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"nicknames_{currentUserId:N}.json");
+
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (System.IO.File.Exists(path))
+        {
+            try
+            {
+                map = JsonSerializer.Deserialize<Dictionary<string, string>>(System.IO.File.ReadAllText(path))
+                      ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+            catch { }
+        }
+
+        if (string.IsNullOrWhiteSpace(nickname))
+        {
+            map.Remove(targetUserId.ToString());
+            TempData["SuccessMessage"] = "Đã khôi phục tên gốc.";
+        }
+        else
+        {
+            map[targetUserId.ToString()] = nickname.Trim();
+            TempData["SuccessMessage"] = "Đã đổi biệt danh thành \"" + nickname.Trim() + "\"!";
+        }
+
+        System.IO.File.WriteAllText(path, JsonSerializer.Serialize(map));
+
+        if (returnConvId.HasValue && returnConvId.Value != Guid.Empty)
+        {
+            return Redirect("/?conversationId=" + returnConvId.Value);
+        }
+
+        return RedirectToAction(nameof(Index), new { id = targetUserId });
     }
 }

@@ -9,6 +9,7 @@ using ZaloClone.Infrastructure;
 using ZaloClone.Models;
 using ZaloClone.Models.Entities;
 using ZaloClone.Models.ViewModels.Chat;
+using ZaloClone.Services.Chat;
 
 namespace ZaloClone.Controllers;
 
@@ -16,13 +17,13 @@ namespace ZaloClone.Controllers;
 public class HomeController : Controller
 {
     private readonly AppDbContext _context;
-    private readonly IHubContext<ChatHub> _hubContext;
+    private readonly IChatService _chatService;
     private readonly ILogger<HomeController> _logger;
 
-    public HomeController(AppDbContext context, IHubContext<ChatHub> hubContext, ILogger<HomeController> logger)
+    public HomeController(AppDbContext context, IChatService chatService, ILogger<HomeController> logger)
     {
         _context = context;
-        _hubContext = hubContext;
+        _chatService = chatService;
         _logger = logger;
     }
 
@@ -39,17 +40,47 @@ public class HomeController : Controller
         // Lấy tất cả hội thoại của user
         var memberships = await _context.ConversationMembers
             .Where(m => m.UserId == currentUserId && m.LeftAt == null)
+            .Include(m => m.LastReadMessage)
             .Include(m => m.Conversation)
                 .ThenInclude(c => c.DirectConversation)
-                    .ThenInclude(d => d.User1)
+                    .ThenInclude(d => d!.User1)
             .Include(m => m.Conversation)
                 .ThenInclude(c => c.DirectConversation)
-                    .ThenInclude(d => d.User2)
+                    .ThenInclude(d => d!.User2)
             .Include(m => m.Conversation)
                 .ThenInclude(c => c.LastMessage)
                     .ThenInclude(lm => lm!.Sender)
             .OrderByDescending(m => m.Conversation.UpdatedAt)
             .ToListAsync();
+
+        var convIds = memberships.Select(m => m.ConversationId).ToList();
+        var allMemberUserIdsByConv = await _context.ConversationMembers
+            .Where(m => convIds.Contains(m.ConversationId) && m.LeftAt == null && m.UserId != currentUserId)
+            .Select(m => new { m.ConversationId, m.UserId })
+            .ToListAsync();
+
+        // Batch query đếm tin nhắn chưa đọc (tránh N+1 query trong vòng lặp)
+        var unreadCheckThresholds = memberships
+            .Where(m => m.Conversation.LastMessage != null && m.LastReadMessageId != m.Conversation.LastMessageId)
+            .ToDictionary(m => m.ConversationId, m => m.LastReadMessage?.CreatedAt ?? DateTimeOffset.MinValue);
+
+        var unreadCounts = new Dictionary<Guid, int>();
+        if (unreadCheckThresholds.Count > 0)
+        {
+            var checkConvIds = unreadCheckThresholds.Keys.ToList();
+            var minThreshold = unreadCheckThresholds.Values.Min();
+            var recentUnreadCandidates = await _context.Messages
+                .AsNoTracking()
+                .Where(msg => checkConvIds.Contains(msg.ConversationId) && msg.SenderId != currentUserId && msg.CreatedAt > minThreshold)
+                .Select(msg => new { msg.ConversationId, msg.CreatedAt })
+                .ToListAsync();
+
+            foreach (var group in recentUnreadCandidates.GroupBy(x => x.ConversationId))
+            {
+                var threshold = unreadCheckThresholds[group.Key];
+                unreadCounts[group.Key] = group.Count(x => x.CreatedAt > threshold);
+            }
+        }
 
         var convSummaries = new List<ConversationSummaryDto>();
 
@@ -60,27 +91,37 @@ public class HomeController : Controller
             string? avatarUrl = c.AvatarUrl;
             string tagText;
             string tagColor;
+            Guid? otherUserId = null;
+            bool isOnline;
 
             if (c.IsGroup)
             {
                 title = c.Title ?? "Nhóm chat";
                 tagText = "Nhóm đồ án";
                 tagColor = "primary";
+                isOnline = allMemberUserIdsByConv
+                    .Where(x => x.ConversationId == c.Id)
+                    .Any(x => ChatHub.IsUserOnline(x.UserId));
             }
             else
             {
                 var otherUser = c.DirectConversation?.UserId1 == currentUserId
                     ? c.DirectConversation?.User2
                     : c.DirectConversation?.User1;
+                otherUserId = otherUser?.Id;
                 title = otherUser?.DisplayName ?? "Trò chuyện";
                 avatarUrl = otherUser?.AvatarUrl;
                 tagText = otherUser?.Role == "Admin" ? "Quản trị" : "Bạn bè";
                 tagColor = otherUser?.Role == "Admin" ? "danger" : "info";
+                isOnline = otherUserId.HasValue && ChatHub.IsUserOnline(otherUserId.Value);
             }
 
             var lastMsg = c.LastMessage;
+            string lastContent = lastMsg == null
+                ? ""
+                : (lastMsg.IsRecalled ? "Tin nhắn đã được thu hồi" : (lastMsg.Content ?? ""));
             string preview = lastMsg != null
-                ? (lastMsg.SenderId == currentUserId ? $"Bạn: {lastMsg.Content}" : lastMsg.Content)
+                ? (lastMsg.SenderId == currentUserId ? $"Bạn: {lastContent}" : lastContent)
                 : "Chưa có tin nhắn";
 
             string formattedTime = "";
@@ -88,12 +129,14 @@ public class HomeController : Controller
             {
                 var diff = DateTimeOffset.UtcNow - lastMsg.CreatedAt;
                 if (diff.TotalMinutes < 60)
-                    formattedTime = $"{(int)diff.TotalMinutes}m";
+                    formattedTime = $"{Math.Max(0, (int)diff.TotalMinutes)}m";
                 else if (diff.TotalHours < 24)
                     formattedTime = $"{(int)diff.TotalHours}h";
                 else
                     formattedTime = $"{(int)diff.TotalDays}d";
             }
+
+            int unreadCount = unreadCounts.TryGetValue(c.Id, out var count) ? count : 0;
 
             convSummaries.Add(new ConversationSummaryDto
             {
@@ -101,14 +144,22 @@ public class HomeController : Controller
                 Title = title,
                 AvatarUrl = avatarUrl,
                 IsGroup = c.IsGroup,
+                OtherUserId = otherUserId,
                 LastMessageContent = preview,
                 LastMessageTime = lastMsg?.CreatedAt,
                 FormattedTime = formattedTime,
                 TagText = tagText,
                 TagColor = tagColor,
                 IsActive = false,
-                IsOnline = true
+                UnreadCount = unreadCount,
+                IsOnline = isOnline
             });
+        }
+
+        // Bug #4 (CHAT-15): Không cho phép mở hội thoại không thuộc quyền thành viên
+        if (conversationId.HasValue && convSummaries.All(cs => cs.Id != conversationId.Value))
+        {
+            return Forbid();
         }
 
         // Chọn conversation active
@@ -121,12 +172,14 @@ public class HomeController : Controller
             if (activeSummary != null)
             {
                 activeSummary.IsActive = true;
+                activeSummary.UnreadCount = 0;
             }
 
+            // Bug #6 (CHAT-05): Lấy 50 tin nhắn MỚI NHẤT rồi đảo lại theo thứ tự thời gian tăng dần
             var messages = await _context.Messages
                 .Where(msg => msg.ConversationId == activeId.Value)
                 .Include(msg => msg.Sender)
-                .OrderBy(msg => msg.CreatedAt)
+                .OrderByDescending(msg => msg.CreatedAt)
                 .Take(50)
                 .Select(msg => new MessageDto
                 {
@@ -134,30 +187,42 @@ public class HomeController : Controller
                     SenderId = msg.SenderId ?? Guid.Empty,
                     SenderName = msg.Sender != null ? msg.Sender.DisplayName : "Hệ thống",
                     SenderAvatar = msg.Sender != null ? msg.Sender.AvatarUrl : null,
-                    Content = msg.Content ?? "",
-                    MessageType = msg.MessageType,
+                    Content = msg.IsRecalled ? "Tin nhắn đã được thu hồi" : (msg.Content ?? ""),
+                    MessageType = msg.IsRecalled ? "Recalled" : msg.MessageType,
                     CreatedAt = msg.CreatedAt,
                     FormattedTime = msg.CreatedAt.ToString("HH:mm"),
                     IsSelf = msg.SenderId == currentUserId
                 })
                 .ToListAsync();
+            messages.Reverse();
+
+            var activeMembership = memberships.FirstOrDefault(m => m.ConversationId == activeId.Value);
+            var latestMsgId = messages.LastOrDefault()?.Id;
+            if (activeMembership != null && latestMsgId.HasValue && activeMembership.LastReadMessageId != latestMsgId)
+            {
+                activeMembership.LastReadMessageId = latestMsgId;
+                activeMembership.LastReadAt = DateTimeOffset.UtcNow;
+                await _context.SaveChangesAsync();
+            }
 
             var members = await _context.ConversationMembers
                 .Where(m => m.ConversationId == activeId.Value && m.LeftAt == null)
                 .Include(m => m.User)
-                .Select(m => new MemberDto
-                {
-                    UserId = m.UserId,
-                    DisplayName = m.User.DisplayName,
-                    AvatarUrl = m.User.AvatarUrl,
-                    Role = m.Role,
-                    Bio = m.User.Bio ?? (m.Role == "Admin" ? "Trưởng nhóm" : "Thành viên"),
-                    IsOnline = true
-                })
                 .ToListAsync();
 
+            var memberDtos = members.Select(m => new MemberDto
+            {
+                UserId = m.UserId,
+                DisplayName = m.User.DisplayName,
+                AvatarUrl = m.User.AvatarUrl,
+                Role = m.Role,
+                Bio = m.User.Bio ?? (m.Role == "Admin" ? "Trưởng nhóm" : "Thành viên"),
+                IsOnline = ChatHub.IsUserOnline(m.UserId)
+            }).ToList();
+
             var attachments = await _context.MessageAttachments
-                .Where(a => a.Message.ConversationId == activeId.Value)
+                .Where(a => a.Message.ConversationId == activeId.Value && !a.Message.IsRecalled)
+                .OrderByDescending(a => a.CreatedAt)
                 .Select(a => new AttachmentDto
                 {
                     Id = a.Id,
@@ -185,9 +250,11 @@ public class HomeController : Controller
                 Title = activeSummary?.Title ?? "Hội thoại",
                 AvatarUrl = activeSummary?.AvatarUrl,
                 IsGroup = activeConvEntity?.IsGroup ?? false,
-                IsOnline = true,
+                IsCurrentUserAdmin = activeMembership?.Role == "Admin",
+                OtherUserId = activeSummary?.OtherUserId,
+                IsOnline = activeSummary?.IsOnline ?? false,
                 Messages = messages,
-                Members = members,
+                Members = memberDtos,
                 Attachments = attachments
             };
         }
@@ -207,10 +274,19 @@ public class HomeController : Controller
     {
         var currentUserId = User.GetUserId();
 
+        // Bug #4 (CHAT-15): Kiểm tra quyền thành viên trước khi trả dữ liệu
+        var membership = await _context.ConversationMembers
+            .FirstOrDefaultAsync(m => m.ConversationId == conversationId && m.UserId == currentUserId && m.LeftAt == null);
+        if (membership == null)
+        {
+            return Forbid();
+        }
+
+        // Bug #6 (CHAT-05): Lấy 50 tin nhắn MỚI NHẤT rồi đảo lại theo thứ tự thời gian tăng dần
         var messages = await _context.Messages
             .Where(msg => msg.ConversationId == conversationId)
             .Include(msg => msg.Sender)
-            .OrderBy(msg => msg.CreatedAt)
+            .OrderByDescending(msg => msg.CreatedAt)
             .Take(50)
             .Select(msg => new MessageDto
             {
@@ -218,30 +294,56 @@ public class HomeController : Controller
                 SenderId = msg.SenderId ?? Guid.Empty,
                 SenderName = msg.Sender != null ? msg.Sender.DisplayName : "Hệ thống",
                 SenderAvatar = msg.Sender != null ? msg.Sender.AvatarUrl : null,
-                Content = msg.Content ?? "",
-                MessageType = msg.MessageType,
+                Content = msg.IsRecalled ? "Tin nhắn đã được thu hồi" : (msg.Content ?? ""),
+                MessageType = msg.IsRecalled ? "Recalled" : msg.MessageType,
                 CreatedAt = msg.CreatedAt,
                 FormattedTime = msg.CreatedAt.ToString("HH:mm"),
                 IsSelf = msg.SenderId == currentUserId
             })
             .ToListAsync();
+        messages.Reverse();
 
-        var members = await _context.ConversationMembers
+        var latestMsgId = messages.LastOrDefault()?.Id;
+        if (latestMsgId.HasValue && membership.LastReadMessageId != latestMsgId)
+        {
+            membership.LastReadMessageId = latestMsgId;
+            membership.LastReadAt = DateTimeOffset.UtcNow;
+            await _context.SaveChangesAsync();
+        }
+
+        var conv = await _context.Conversations
+            .Include(c => c.DirectConversation)
+            .FirstOrDefaultAsync(c => c.Id == conversationId);
+
+        var memberEntities = await _context.ConversationMembers
             .Where(m => m.ConversationId == conversationId && m.LeftAt == null)
             .Include(m => m.User)
-            .Select(m => new MemberDto
-            {
-                UserId = m.UserId,
-                DisplayName = m.User.DisplayName,
-                AvatarUrl = m.User.AvatarUrl,
-                Role = m.Role,
-                Bio = m.User.Bio ?? "",
-                IsOnline = true
-            })
             .ToListAsync();
 
+        var members = memberEntities.Select(m => new MemberDto
+        {
+            UserId = m.UserId,
+            DisplayName = m.User.DisplayName,
+            AvatarUrl = m.User.AvatarUrl,
+            Role = m.Role,
+            Bio = m.User.Bio ?? (m.Role == "Admin" ? "Trưởng nhóm" : "Thành viên"),
+            IsOnline = ChatHub.IsUserOnline(m.UserId)
+        }).ToList();
+
+        Guid? otherUserId = null;
+        if (conv != null && !conv.IsGroup && conv.DirectConversation != null)
+        {
+            otherUserId = conv.DirectConversation.UserId1 == currentUserId
+                ? conv.DirectConversation.UserId2
+                : conv.DirectConversation.UserId1;
+        }
+        bool isOnline = otherUserId.HasValue
+            ? ChatHub.IsUserOnline(otherUserId.Value)
+            : members.Any(m => m.UserId != currentUserId && m.IsOnline);
+
         var attachments = await _context.MessageAttachments
-            .Where(a => a.Message.ConversationId == conversationId)
+            .Where(a => a.Message.ConversationId == conversationId && !a.Message.IsRecalled)
+            .OrderByDescending(a => a.CreatedAt)
             .Select(a => new AttachmentDto
             {
                 Id = a.Id,
@@ -261,65 +363,35 @@ public class HomeController : Controller
             })
             .ToListAsync();
 
-        return Json(new { success = true, messages, members, attachments });
+        return Json(new
+        {
+            success = true,
+            isGroup = conv?.IsGroup ?? false,
+            isCurrentUserAdmin = membership.Role == "Admin",
+            otherUserId,
+            isOnline,
+            messages,
+            members,
+            attachments
+        });
     }
 
     [HttpPost]
     public async Task<IActionResult> SendMessage([FromBody] SendMessageRequest req)
     {
         var currentUserId = User.GetUserId();
-        if (currentUserId == Guid.Empty || string.IsNullOrWhiteSpace(req?.Content))
+        if (currentUserId == Guid.Empty || req == null || req.ConversationId == Guid.Empty)
         {
             return BadRequest(new { success = false, message = "Nội dung không hợp lệ" });
         }
 
-        var isMember = await _context.ConversationMembers
-            .AnyAsync(m => m.ConversationId == req.ConversationId && m.UserId == currentUserId && m.LeftAt == null);
-        if (!isMember)
+        var result = await _chatService.SendTextMessageAsync(req.ConversationId, currentUserId, req.Content);
+        if (!result.Success)
         {
-            return Forbid();
+            return BadRequest(result);
         }
 
-        var sender = await _context.Users.FindAsync(currentUserId);
-        var now = DateTimeOffset.UtcNow;
-        var message = new Message
-        {
-            Id = Guid.NewGuid(),
-            ConversationId = req.ConversationId,
-            SenderId = currentUserId,
-            Content = req.Content.Trim(),
-            MessageType = "Text",
-            CreatedAt = now
-        };
-
-        _context.Messages.Add(message);
-
-        var conv = await _context.Conversations.FindAsync(req.ConversationId);
-        if (conv != null)
-        {
-            conv.LastMessageId = message.Id;
-            conv.UpdatedAt = now;
-        }
-
-        await _context.SaveChangesAsync();
-
-        var payload = new
-        {
-            id = message.Id,
-            conversationId = message.ConversationId,
-            senderId = message.SenderId,
-            senderName = sender?.DisplayName ?? "Người dùng",
-            senderAvatar = sender?.AvatarUrl ?? "",
-            content = message.Content,
-            createdAt = message.CreatedAt.ToString("HH:mm"),
-            formattedDate = message.CreatedAt.ToString("dd/MM/yyyy HH:mm")
-        };
-
-        // Bắn SignalR broadcast
-        await _hubContext.Clients.Group(ChatHub.GetConversationGroupName(req.ConversationId))
-            .SendAsync("ReceiveMessage", payload);
-
-        return Json(new { success = true, data = payload });
+        return Json(result);
     }
 
     public IActionResult Privacy()
