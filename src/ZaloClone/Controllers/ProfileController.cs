@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using ZaloClone.Data;
 using ZaloClone.Infrastructure;
 using ZaloClone.Models.Entities;
+using ZaloClone.Services;
 using ZaloClone.Services.Account;
 using ZaloClone.Services.Storage;
 
@@ -39,11 +40,12 @@ public class ProfileController : Controller
         IFileStorageService fileStorageService,
         IWebHostEnvironment env,
         ILogger<AccountService>? logger = null,
-        IAccountService? accountService = null)
+        IAccountService? accountService = null,
+        IEmailSender? emailSender = null)
     {
         _db = db;
         _env = env;
-        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env);
+        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env, emailSender);
     }
 
     // 1. XEM TRANG CÁ NHÂN (GET: /Profile hoặc /Profile/Index)
@@ -193,9 +195,10 @@ public class ProfileController : Controller
             return View(model);
         }
 
+        var wasForced = string.Equals(User.FindFirst("MustChangePassword")?.Value, "true", StringComparison.OrdinalIgnoreCase);
         await _accountService.SignInUserAsync(HttpContext, result.Data, isPersistent: true);
         TempData["SuccessMessage"] = result.Message;
-        return RedirectToAction(nameof(Index));
+        return wasForced ? RedirectToAction("Index", "Home") : RedirectToAction(nameof(Index));
     }
 
 
@@ -226,9 +229,10 @@ public class ProfileController : Controller
             return RedirectToAction(nameof(Index));
         }
 
-        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 6)
+        var (isPwdValid, pwdError) = PasswordPolicy.Validate(newPassword);
+        if (!isPwdValid)
         {
-            TempData["ErrorMessage"] = "Mật khẩu mới tối thiểu 6 ký tự.";
+            TempData["ErrorMessage"] = pwdError ?? "Mật khẩu mới chưa đạt yêu cầu bảo mật.";
             return RedirectToAction(nameof(Index));
         }
 

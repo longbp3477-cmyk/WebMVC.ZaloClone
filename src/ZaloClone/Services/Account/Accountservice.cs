@@ -14,10 +14,12 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.UI.Services;
 using Microsoft.EntityFrameworkCore;
 using ZaloClone.Data;
 using ZaloClone.Infrastructure;
 using ZaloClone.Models.Entities;
+using ZaloClone.Services;
 using ZaloClone.Services.Storage;
 
 namespace ZaloClone.Services.Account;
@@ -36,6 +38,8 @@ public interface IAccountService
     Task<ApiResponse<string>> UpdateCoverAsync(Guid userId, IFormFile? coverFile);
     Task<ApiResponse> DeleteCoverAsync(Guid userId);
     Task<ApiResponse<User>> ChangePasswordAsync(Guid userId, ChangePasswordViewModel model);
+    string GenerateRandomPassword(int length = 12);
+    Task<ApiResponse> AssignTemporaryPasswordAsync(Guid userId);
     Task SignInUserAsync(HttpContext httpContext, User user, bool isPersistent);
 }
 
@@ -58,21 +62,23 @@ public class AccountService : IAccountService
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly IFileStorageService _fileStorageService;
     private readonly IWebHostEnvironment _env;
-    private readonly IConfiguration? _configuration;
+    private readonly IEmailSender? _emailSender;
 
     public AccountService(
         AppDbContext db,
         IPasswordHasher<User> passwordHasher,
         IFileStorageService fileStorageService,
         IWebHostEnvironment env,
-        IConfiguration? configuration = null)
+        IEmailSender? emailSender = null)
     {
         _db = db;
         _passwordHasher = passwordHasher;
         _fileStorageService = fileStorageService;
         _env = env;
-        _configuration = configuration;
+        _emailSender = emailSender;
     }
+
+    public string GenerateRandomPassword(int length = 12) => PasswordGenerator.GenerateRandomPassword(length);
 
     public async Task<ApiResponse<User>> RegisterAsync(RegisterViewModel model)
     {
@@ -83,6 +89,12 @@ public class AccountService : IAccountService
         if (string.IsNullOrEmpty(displayName))
         {
             return ApiResponse<User>.Fail("Tên hiển thị không được để trống.");
+        }
+
+        var (isPwdValid, pwdError) = PasswordPolicy.Validate(model.Password);
+        if (!isPwdValid)
+        {
+            return ApiResponse<User>.Fail(pwdError ?? "Mật khẩu chưa đạt yêu cầu bảo mật.");
         }
 
         string? phone = null;
@@ -234,43 +246,23 @@ public class AccountService : IAccountService
             FailedAttempts = 0
         };
 
-        var smtpHost = _configuration?["Email:SmtpHost"];
-        if (!string.IsNullOrWhiteSpace(smtpHost))
+        if (_emailSender != null)
         {
             try
             {
-                var smtpPort = int.TryParse(_configuration?["Email:SmtpPort"], out var p) ? p : 587;
-                var smtpUser = _configuration?["Email:SmtpUser"] ?? string.Empty;
-                var smtpPass = _configuration?["Email:SmtpPass"] ?? string.Empty;
-                var fromEmail = _configuration?["Email:FromEmail"] ?? "no-reply@zaloclone.local";
-                var fromName = _configuration?["Email:FromName"] ?? "ZaloClone";
-                var enableSsl = !bool.TryParse(_configuration?["Email:EnableSsl"], out var ssl) || ssl;
+                var subject = "[ZaloClone] Mã xác thực đặt lại mật khẩu (OTP)";
+                var htmlBody = $"<p>Xin chào <strong>{System.Net.WebUtility.HtmlEncode(user.DisplayName)}</strong>,</p>"
+                             + $"<p>Mã OTP đặt lại mật khẩu của bạn là: <strong style='font-size:20px;color:#0068ff;'>{otp}</strong></p>"
+                             + "<p>Mã có hiệu lực trong <strong>10 phút</strong>. Nếu bạn không yêu cầu thao tác này, vui lòng bỏ qua email.</p>";
 
-                using var client = new System.Net.Mail.SmtpClient(smtpHost, smtpPort)
+                var sentViaSmtp = await _emailSender.SendEmailAsync(user.Email, subject, htmlBody, containsSensitiveSecret: false);
+                if (sentViaSmtp)
                 {
-                    EnableSsl = enableSsl,
-                    Credentials = string.IsNullOrWhiteSpace(smtpUser)
-                        ? System.Net.CredentialCache.DefaultNetworkCredentials
-                        : new System.Net.NetworkCredential(smtpUser, smtpPass)
-                };
-
-                using var mail = new System.Net.Mail.MailMessage
-                {
-                    From = new System.Net.Mail.MailAddress(fromEmail, fromName),
-                    Subject = "[ZaloClone] Mã xác thực đặt lại mật khẩu (OTP)",
-                    Body = $"<p>Xin chào <strong>{System.Net.WebUtility.HtmlEncode(user.DisplayName)}</strong>,</p>"
-                         + $"<p>Mã OTP đặt lại mật khẩu của bạn là: <strong style='font-size:20px;color:#0068ff;'>{otp}</strong></p>"
-                         + "<p>Mã có hiệu lực trong <strong>10 phút</strong>. Nếu bạn không yêu cầu thao tác này, vui lòng bỏ qua email.</p>",
-                    IsBodyHtml = true
-                };
-                mail.To.Add(user.Email);
-                await client.SendMailAsync(mail);
-
-                return ApiResponse<string>.Ok(user.Email, $"Mã xác thực OTP đã được gửi đến email {user.Email} (Hiệu lực 10 phút).");
+                    return ApiResponse<string>.Ok(user.Email, $"Mã xác thực OTP đã được gửi đến email {user.Email} (Hiệu lực 10 phút).");
+                }
             }
-            catch (Exception ex)
+            catch
             {
-                Console.WriteLine($"[OTP][SMTP Error] {ex.Message}");
                 if (!_env.IsDevelopment() && !_env.IsEnvironment("Testing"))
                 {
                     _otpStore.TryRemove(emailKey, out _);
@@ -281,7 +273,6 @@ public class AccountService : IAccountService
 
         if (_env.IsDevelopment() || _env.IsEnvironment("Testing"))
         {
-            Console.WriteLine($"[OTP] Email: {user.Email} | Code: {otp} | ExpiresAt: {now.AddMinutes(10):O}");
             return ApiResponse<string>.Ok(user.Email, $"Mã xác thực OTP của tài khoản {user.Email} là: {otp} (Hiệu lực 10 phút).");
         }
 
@@ -339,7 +330,14 @@ public class AccountService : IAccountService
             return ApiResponse.Fail("Không tìm thấy tài khoản.");
         }
 
+        var (isPwdValid, pwdError) = PasswordPolicy.Validate(model.NewPassword);
+        if (!isPwdValid)
+        {
+            return ApiResponse.Fail(pwdError ?? "Mật khẩu mới chưa đạt yêu cầu bảo mật.");
+        }
+
         user.PasswordHash = _passwordHasher.HashPassword(user, model.NewPassword);
+        user.MustChangePassword = false;
         user.SecurityStamp = Guid.NewGuid();
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
@@ -534,18 +532,65 @@ public class AccountService : IAccountService
             return ApiResponse<User>.Fail("Không tìm thấy tài khoản.");
         }
 
+        var (isPwdValid, pwdError) = PasswordPolicy.Validate(model.NewPassword);
+        if (!isPwdValid)
+        {
+            return ApiResponse<User>.Fail(pwdError ?? "Mật khẩu mới chưa đạt yêu cầu bảo mật.");
+        }
+
         var check = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.CurrentPassword);
         if (check == PasswordVerificationResult.Failed)
         {
             return ApiResponse<User>.Fail("Mật khẩu hiện tại không chính xác.");
         }
 
+        var sameAsCurrent = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.NewPassword);
+        if (sameAsCurrent != PasswordVerificationResult.Failed)
+        {
+            return ApiResponse<User>.Fail("Mật khẩu mới phải khác với mật khẩu hiện tại hoặc mật khẩu tạm thời.");
+        }
+
         user.PasswordHash = _passwordHasher.HashPassword(user, model.NewPassword);
+        user.MustChangePassword = false;
         user.SecurityStamp = Guid.NewGuid();
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
 
         return ApiResponse<User>.Ok(user, "Đổi mật khẩu thành công! Các trình duyệt khác đang đăng nhập cùng tài khoản đã tự động bị đăng xuất.");
+    }
+
+    public async Task<ApiResponse> AssignTemporaryPasswordAsync(Guid userId)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
+        if (user == null)
+        {
+            return ApiResponse.Fail("Không tìm thấy tài khoản.");
+        }
+
+        var tempPassword = PasswordGenerator.GenerateRandomPassword(12);
+        user.PasswordHash = _passwordHasher.HashPassword(user, tempPassword);
+        user.MustChangePassword = true;
+        user.SecurityStamp = Guid.NewGuid();
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync();
+
+        if (_emailSender != null)
+        {
+            var subject = "[ZaloClone] Thông tin mật khẩu tạm thời";
+            var htmlBody = $"<p>Xin chào <strong>{System.Net.WebUtility.HtmlEncode(user.DisplayName)}</strong>,</p>"
+                         + $"<p>Mật khẩu tạm thời để đăng nhập vào tài khoản ZaloClone của bạn là: <strong style='font-size:18px;color:#0068ff;'>{System.Net.WebUtility.HtmlEncode(tempPassword)}</strong></p>"
+                         + "<p>Vui lòng đăng nhập và đổi sang mật khẩu mới ngay trong lần đăng nhập đầu tiên.</p>";
+            try
+            {
+                await _emailSender.SendEmailAsync(user.Email, subject, htmlBody, containsSensitiveSecret: true);
+            }
+            catch
+            {
+                return ApiResponse.Fail("Đã cấp mật khẩu tạm thời nhưng gửi email thất bại. Vui lòng kiểm tra cấu hình SMTP.");
+            }
+        }
+
+        return ApiResponse.Ok("Đã cấp mật khẩu tạm thời và gửi qua email cho người dùng.");
     }
 
     public async Task SignInUserAsync(HttpContext httpContext, User user, bool isPersistent)
@@ -558,7 +603,8 @@ public class AccountService : IAccountService
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Role, role),
             new("SecurityStamp", user.SecurityStamp.ToString()),
-            new("AvatarUrl", user.AvatarUrl ?? string.Empty)
+            new("AvatarUrl", user.AvatarUrl ?? string.Empty),
+            new("MustChangePassword", user.MustChangePassword ? "true" : "false")
         };
 
         var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
@@ -678,7 +724,7 @@ public class RegisterViewModel
     public DateTime? DateOfBirth { get; set; }
 
     [Required(ErrorMessage = "Vui lòng nhập mật khẩu.")]
-    [MinLength(6, ErrorMessage = "Mật khẩu tối thiểu 6 ký tự.")]
+    [StrongPassword]
     [DataType(DataType.Password)]
     public string Password { get; set; } = string.Empty;
 
@@ -718,7 +764,7 @@ public class ResetPasswordViewModel
     public string OtpCode { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Vui lòng nhập mật khẩu mới.")]
-    [MinLength(6, ErrorMessage = "Mật khẩu mới tối thiểu 6 ký tự.")]
+    [StrongPassword]
     [DataType(DataType.Password)]
     public string NewPassword { get; set; } = string.Empty;
 
@@ -735,7 +781,7 @@ public class ChangePasswordViewModel
     public string CurrentPassword { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Vui lòng nhập mật khẩu mới.")]
-    [MinLength(6, ErrorMessage = "Mật khẩu mới tối thiểu 6 ký tự.")]
+    [StrongPassword]
     [DataType(DataType.Password)]
     public string NewPassword { get; set; } = string.Empty;
 

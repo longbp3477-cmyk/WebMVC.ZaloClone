@@ -34,6 +34,7 @@ public class AppDbContext : DbContext
             entity.Property(e => e.DisplayName).HasMaxLength(100).IsRequired();
             entity.Property(e => e.Bio).HasMaxLength(255);
             entity.Property(e => e.Role).HasMaxLength(20).HasDefaultValue("User");
+            entity.Property(e => e.MustChangePassword).HasDefaultValue(false);
 
             entity.HasIndex(e => e.Email)
                   .IsUnique()

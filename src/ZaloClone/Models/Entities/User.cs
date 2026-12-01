@@ -7,6 +7,7 @@ public class User
     public string? PhoneNumber { get; set; }
     public string PasswordHash { get; set; } = string.Empty;
     public Guid SecurityStamp { get; set; } = Guid.NewGuid();
+    public bool MustChangePassword { get; set; }
     public string DisplayName { get; set; } = string.Empty;
     public string? AvatarUrl { get; set; }
     public string? Bio { get; set; }
@@ -26,4 +27,3 @@ public class User
     public ICollection<UserBlock> BlockedByUsers { get; set; } = new List<UserBlock>();
     public ICollection<ConversationMember> ConversationMemberships { get; set; } = new List<ConversationMember>();
 }
-

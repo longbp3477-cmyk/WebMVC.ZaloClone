@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using ZaloClone.Data;
 using ZaloClone.Infrastructure;
 using ZaloClone.Models.Entities;
+using ZaloClone.Services;
 using ZaloClone.Services.Account;
 using ZaloClone.Services.Storage;
 
@@ -38,11 +39,12 @@ public class AccountController : Controller
         IFileStorageService fileStorageService,
         IWebHostEnvironment env,
         ILogger<AccountService>? logger = null,
-        IAccountService? accountService = null)
+        IAccountService? accountService = null,
+        IEmailSender? emailSender = null)
     {
         _db = db;
         _env = env;
-        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env);
+        _accountService = accountService ?? new AccountService(db, passwordHasher, fileStorageService, env, emailSender);
     }
 
     private string ResolveAccountView(string pascalName, string lowerName)
@@ -162,6 +164,13 @@ public class AccountController : Controller
         }
 
         await _accountService.SignInUserAsync(HttpContext, result.Data, model.RememberMe);
+
+        if (result.Data.MustChangePassword)
+        {
+            TempData["WarningMessage"] = "Bạn đang sử dụng mật khẩu tạm thời. Vui lòng đổi mật khẩu mới trước khi sử dụng ứng dụng.";
+            return RedirectToAction("ChangePassword", "Profile");
+        }
+
         TempData["SuccessMessage"] = result.Message;
 
         if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
