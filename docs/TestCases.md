@@ -138,25 +138,76 @@ Code liên quan: `.github/workflows/build.yml`, `docker-compose.yml`, `global.js
 
 ---
 
-## Phần P.Long — Bạn bè · Chặn · Nhóm · Admin
 
 ### 5. Bạn bè (FRD) — Tài
 
-_P.Long soạn._
+Code liên quan: chức năng tìm kiếm người dùng, gửi và xử lý lời mời kết bạn.
+
+| ID | Tình huống | Tiền điều kiện | Các bước | Mong đợi | Kết quả | Issue |
+|---|---|---|---|---|---|---|
+| FRD-01 | Tìm kiếm người dùng tồn tại | A đã đăng nhập; B đã có tài khoản | A nhập tên hoặc thông tin tìm kiếm của B | Hiển thị đúng tài khoản B | ⬜ Chưa test | |
+| FRD-02 | Tìm kiếm người dùng không tồn tại | A đã đăng nhập | Nhập từ khóa không khớp tài khoản nào | Hiển thị thông báo không tìm thấy kết quả | ⬜ Chưa test | |
+| FRD-03 | Gửi lời mời kết bạn | A và B chưa là bạn | A tìm B → bấm Kết bạn | Lời mời được tạo và hiển thị trạng thái đã gửi | ⬜ Chưa test | |
+| FRD-04 | Gửi lời mời cho chính mình | A đã đăng nhập | A tìm chính tài khoản A | Không cho phép gửi lời mời cho chính mình | ⬜ Chưa test | |
+| FRD-05 | Gửi lời mời trùng lặp | A đã gửi lời mời cho B | A tiếp tục bấm Kết bạn với B | Không tạo nhiều lời mời trùng lặp | ⬜ Chưa test | |
+| FRD-06 | Chấp nhận lời mời kết bạn | B có lời mời từ A | B mở lời mời → bấm Chấp nhận | A và B trở thành bạn bè | ⬜ Chưa test | |
+| FRD-07 | Từ chối lời mời kết bạn | B có lời mời từ A | B bấm Từ chối | Lời mời bị từ chối; hai người không trở thành bạn | ⬜ Chưa test | |
+| FRD-08 | Hủy lời mời đã gửi | A đã gửi lời mời cho B | A mở lời mời đã gửi → bấm Hủy | Lời mời bị hủy | ⬜ Chưa test | |
+| FRD-09 | Thông báo lời mời real-time | A và B đang đăng nhập ở hai trình duyệt | A gửi lời mời cho B khi B không tải lại trang | B nhận được thông báo lời mời ngay | ⬜ Chưa test | |
+| FRD-10 | Hủy kết bạn | A và B đã là bạn | A chọn B → bấm Hủy kết bạn → xác nhận | Quan hệ bạn bè bị xóa; không còn trong danh sách bạn | ⬜ Chưa test | |
+
+
 
 ### 6. Chặn người dùng (BLK) — Hào
 
-_P.Long soạn._
+Code liên quan: chức năng chặn và bỏ chặn người dùng.
+
+| ID | Tình huống | Tiền điều kiện | Các bước | Mong đợi | Kết quả | Issue |
+|---|---|---|---|---|---|---|
+| BLK-01 | Chặn người dùng | A và B đã đăng nhập | A mở hồ sơ B → chọn Chặn → xác nhận | B được thêm vào danh sách chặn của A | ⬜ Chưa test | |
+| BLK-02 | Chặn người đã là bạn | A và B đã là bạn bè | A chặn B | Quan hệ và khả năng tương tác giữa hai người được xử lý đúng theo yêu cầu hệ thống | ⬜ Chưa test | |
+| BLK-03 | Chặn người đã có hội thoại | A và B có hội thoại 1-1 | A chặn B → B thử gửi tin nhắn | B không thể gửi tin nhắn cho A | ⬜ Chưa test | |
+| BLK-04 | Bỏ chặn người dùng | A đã chặn B | A vào danh sách chặn → chọn B → Bỏ chặn | B không còn trong danh sách chặn | ⬜ Chưa test | |
+| BLK-05 | Kiểm tra gửi tin sau khi bỏ chặn | A đã bỏ chặn B | B thử gửi tin nhắn cho A | Kết quả gửi tin đúng theo quy tắc của ứng dụng | ⬜ Chưa test | |
+| BLK-06 | Chặn người đã bị chặn | A đã chặn B | A thực hiện chặn B thêm lần nữa | Không tạo dữ liệu chặn trùng lặp | ⬜ Chưa test | |
+| BLK-07 | Người dùng bị chặn thử gửi lời mời | A chặn B | B tìm A và gửi lời mời kết bạn | Hệ thống xử lý theo chính sách chặn, không tạo tương tác trái phép | ⬜ Chưa test | |
+
 
 ### 7. Nhóm chat (GRP) — Hải
 
-_P.Long soạn._
+Code liên quan: chức năng tạo nhóm và quản lý thành viên nhóm.
+
+| ID | Tình huống | Tiền điều kiện | Các bước | Mong đợi | Kết quả | Issue |
+|---|---|---|---|---|---|---|
+| GRP-01 | Tạo nhóm hợp lệ | A đã đăng nhập và có danh sách bạn bè | A chọn các thành viên → nhập tên nhóm → tạo nhóm | Nhóm được tạo và hiển thị trong danh sách hội thoại | ⬜ Chưa test | |
+| GRP-02 | Tạo nhóm không có tên | A đã đăng nhập | A tạo nhóm nhưng bỏ trống tên | Hệ thống yêu cầu nhập tên hoặc xử lý theo quy tắc hợp lệ | ⬜ Chưa test | |
+| GRP-03 | Thêm thành viên vào nhóm | A là thành viên có quyền quản lý nhóm | A chọn thêm B vào nhóm | B được thêm vào nhóm và xuất hiện trong danh sách thành viên | ⬜ Chưa test | |
+| GRP-04 | Thêm thành viên đã tồn tại | B đã ở trong nhóm | A tiếp tục thêm B | Không tạo thành viên trùng lặp | ⬜ Chưa test | |
+| GRP-05 | Xóa thành viên khỏi nhóm | A có quyền quản lý nhóm; B thuộc nhóm | A chọn B → Xóa khỏi nhóm | B không còn trong danh sách thành viên | ⬜ Chưa test | |
+| GRP-06 | Đổi tên nhóm | A có quyền quản lý nhóm | A sửa tên nhóm → Lưu | Tên mới được cập nhật cho các thành viên | ⬜ Chưa test | |
+| GRP-07 | Rời khỏi nhóm | A là thành viên nhóm | A chọn Rời nhóm → xác nhận | A không còn là thành viên nhóm | ⬜ Chưa test | |
+| GRP-08 | Người ngoài nhóm truy cập hội thoại | C không thuộc nhóm | C thử mở dữ liệu hội thoại bằng conversationId | Hệ thống từ chối truy cập | ⬜ Chưa test | |
+| GRP-09 | Thành viên nhận thông báo real-time | A và B đang ở trong nhóm, cùng online | A thực hiện thay đổi thành viên hoặc thông tin nhóm | B nhận cập nhật mà không cần tải lại trang, nếu tính năng real-time được hỗ trợ | ⬜ Chưa test | |
+
+
 
 ### 8. Quản trị (ADM) — Đ.Long
 
-_P.Long soạn._
+Code liên quan: chức năng quản lý tài khoản và danh sách nhóm của Admin.
 
----
+| ID | Tình huống | Tiền điều kiện | Các bước | Mong đợi | Kết quả | Issue |
+|---|---|---|---|---|---|---|
+| ADM-01 | Admin xem danh sách người dùng | Đăng nhập tài khoản Admin | Mở trang quản lý người dùng | Hiển thị danh sách tài khoản | ⬜ Chưa test | |
+| ADM-02 | User thường truy cập quản trị | Đăng nhập tài khoản thường | Mở đường dẫn quản trị | Bị từ chối truy cập | ⬜ Chưa test | |
+| ADM-03 | Khóa tài khoản người dùng | Admin đã đăng nhập; B đang hoạt động | Admin chọn B → Khóa tài khoản | Tài khoản B chuyển sang trạng thái bị khóa | ⬜ Chưa test | |
+| ADM-04 | Người bị khóa thử đăng nhập | B đã bị Admin khóa | B đăng nhập bằng mật khẩu đúng | Không thể đăng nhập và nhận thông báo phù hợp | ⬜ Chưa test | |
+| ADM-05 | Mở khóa tài khoản | B đang bị khóa | Admin chọn B → Mở khóa | B có thể đăng nhập trở lại | ⬜ Chưa test | |
+| ADM-06 | Xóa mềm tài khoản | Admin đã đăng nhập | Admin chọn B → Xóa mềm | Tài khoản chuyển sang trạng thái đã xóa mềm, dữ liệu không bị xóa vật lý | ⬜ Chưa test | |
+| ADM-07 | Khôi phục tài khoản đã xóa mềm | B đã bị xóa mềm | Admin chọn B → Khôi phục | Tài khoản được khôi phục và có thể sử dụng theo trạng thái hợp lệ | ⬜ Chưa test | |
+| ADM-08 | Admin xem danh sách nhóm | Admin đã đăng nhập | Mở trang quản lý nhóm | Hiển thị danh sách nhóm hiện có | ⬜ Chưa test | |
+| ADM-09 | User thường xem danh sách nhóm quản trị | Đăng nhập tài khoản thường | Mở đường dẫn quản lý nhóm của Admin | Bị từ chối truy cập | ⬜ Chưa test | |
+| ADM-10 | Admin thao tác với tài khoản Admin khác | Có ít nhất hai tài khoản Admin | Admin A thử khóa hoặc xóa mềm Admin B | Hệ thống xử lý đúng quyền và quy tắc bảo vệ tài khoản quản trị | ⬜ Chưa test | |
+
 
 ## 9. Luồng chính E2E (chạy chung Thứ 7, 2 trình duyệt)
 
